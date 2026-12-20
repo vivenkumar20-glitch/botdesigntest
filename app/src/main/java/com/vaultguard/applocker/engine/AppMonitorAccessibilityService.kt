@@ -31,6 +31,12 @@ class AppMonitorAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return
+        // Unconditional hard exclusion: never intercept VaultGuard's own UI/process.
+        if (pkg == packageName) return
+
+        val app = application as? VaultGuardApp ?: return
+        if (app.container.engineCoordinator.isProtectionSuspended()) return
+
         val now = SystemClock.elapsedRealtime()
         _lastHeartbeatElapsedMs.value = now
 
@@ -41,7 +47,6 @@ class AppMonitorAccessibilityService : AccessibilityService() {
         lastPackage = pkg
         lastEventElapsedMs = now
 
-        val app = application as? VaultGuardApp ?: return
         app.container.engineCoordinator.onForegroundAppDetected(
             packageName = pkg,
             source = DetectionSource.ACCESSIBILITY

@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 data class FsmPolicyContext(
     val isCredentialConfigured: Boolean,
+    val isProtectionEnabled: () -> Boolean = { true },
     val shouldLock: (packageName: String, elapsedMs: Long) -> Boolean,
     val isExcludedTransientPackage: (packageName: String) -> Boolean,
     val isSelfPackage: (packageName: String) -> Boolean,
@@ -27,8 +28,7 @@ data class FsmPolicyContext(
     val fakeCrashEnabled: () -> Boolean,
     val biometricEnabled: () -> Boolean,
     val initialLockoutUntilMs: () -> Long = { 0L },
-    val initialFailedAttempts: () -> Int = { 0 },
-    val onSelfUnlocked: () -> Unit = {}
+    val initialFailedAttempts: () -> Int = { 0 }
 )
 
 /**
@@ -67,6 +67,7 @@ class LockStateMachine {
                 is LockEvent.FakeCrashDismissedToUnlock -> handleFakeCrashDismiss(event)
                 is LockEvent.SwitchAuthMethod -> handleSwitchAuthMethod(event)
                 is LockEvent.QuickPauseUpdated -> handleQuickPauseUpdated(event)
+                is LockEvent.ProtectionStateChanged -> handleProtectionStateChanged(event)
                 is LockEvent.TargetLockRemoved -> handleTargetLockRemoved(event)
                 LockEvent.ReturnToHomeRequested -> handleReturnHome()
             }
@@ -87,7 +88,11 @@ class LockStateMachine {
         event: LockEvent.ForegroundAppChanged,
         policy: FsmPolicyContext
     ) {
-        if (!policy.isCredentialConfigured) {
+        if (!policy.isCredentialConfigured || !policy.isProtectionEnabled()) {
+            val current = _state.value
+            if (current is LockState.Locked) {
+                _commands.emit(LockCommand.HideLock(unlockedPackage = null, sessionId = current.sessionId))
+            }
             _state.value = LockState.Idle
             return
         }
@@ -102,18 +107,9 @@ class LockStateMachine {
             return
         }
 
-        // Ignore our own LockActivity / MainActivity while an external app lock is active.
+        // Hard exclusion: the background engine must NEVER lock VaultGuard itself.
+        // VaultGuard's own UI is protected strictly by the internal auth gate inside MainActivity.
         if (policy.isSelfPackage(event.packageName)) {
-            if (_state.value is LockState.Locked) {
-                return
-            }
-            if (event.source == DetectionSource.SELF_LAUNCH) {
-                enterLockedState(
-                    targetPackage = event.packageName,
-                    elapsedMs = event.elapsedMs,
-                    policy = policy
-                )
-            }
             return
         }
 
@@ -279,9 +275,6 @@ class LockStateMachine {
             lastTransitionElapsedMs = event.elapsedMs
         )
         lastVerifiedSessionId = event.sessionId
-        if (policy.isSelfPackage(event.targetPackage)) {
-            policy.onSelfUnlocked()
-        }
         _commands.emit(LockCommand.HideLock(unlockedPackage = event.targetPackage, sessionId = event.sessionId))
     }
 
@@ -330,6 +323,17 @@ class LockStateMachine {
             _state.value = LockState.Paused(untilElapsedMs = until)
         } else if (_state.value is LockState.Paused) {
             _state.value = LockState.Idle
+        }
+    }
+
+    private suspend fun handleProtectionStateChanged(event: LockEvent.ProtectionStateChanged) {
+        if (!event.enabled) {
+            val current = _state.value
+            if (current is LockState.Locked) {
+                _commands.emit(LockCommand.HideLock(unlockedPackage = current.targetPackage, sessionId = current.sessionId))
+            }
+            _state.value = LockState.Idle
+            lastActivePackage = null
         }
     }
 

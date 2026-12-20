@@ -10,6 +10,7 @@ import com.vaultguard.applocker.domain.model.AppInfo
 import com.vaultguard.applocker.domain.model.QuickPauseState
 import com.vaultguard.applocker.domain.repository.AppLockRepository
 import com.vaultguard.applocker.domain.repository.SettingsRepository
+import com.vaultguard.applocker.engine.AppLockEngineCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,13 +25,15 @@ data class AppsUiState(
     val totalCount: Int = 0,
     val lockedCount: Int = 0,
     val isLoading: Boolean = true,
+    val protectionEnabled: Boolean = true,
     val quickPause: QuickPauseState = QuickPauseState()
 )
 
 class AppsViewModel(
     private val appLockRepository: AppLockRepository,
     private val settingsRepository: SettingsRepository,
-    val iconCache: AppIconCache
+    val iconCache: AppIconCache,
+    private val coordinator: AppLockEngineCoordinator
 ) : ViewModel() {
 
     private val searchQuery = MutableStateFlow("")
@@ -72,6 +75,7 @@ class AppsViewModel(
             totalCount = allApps.size,
             lockedCount = allApps.count { it.isLocked },
             isLoading = loading && allApps.isEmpty(),
+            protectionEnabled = settings.protectionEnabled,
             quickPause = settings.quickPauseState
         )
     }.stateIn(
@@ -105,6 +109,20 @@ class AppsViewModel(
         }
     }
 
+    fun onToggleProtectionEnabled(enabled: Boolean) {
+        coordinator.setProtectionEnabledImmediately(enabled)
+        viewModelScope.launch {
+            settingsRepository.setProtectionEnabled(enabled)
+            if (enabled) {
+                settingsRepository.setQuickPause(
+                    durationMs = null,
+                    nowEpochMs = System.currentTimeMillis(),
+                    nowElapsedMs = SystemClock.elapsedRealtime()
+                )
+            }
+        }
+    }
+
     fun onToggleQuickPause(durationMinutes: Int?) {
         viewModelScope.launch {
             val nowEpoch = System.currentTimeMillis()
@@ -117,11 +135,12 @@ class AppsViewModel(
     class Factory(
         private val appLockRepository: AppLockRepository,
         private val settingsRepository: SettingsRepository,
-        private val iconCache: AppIconCache
+        private val iconCache: AppIconCache,
+        private val coordinator: AppLockEngineCoordinator
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return AppsViewModel(appLockRepository, settingsRepository, iconCache) as T
+            return AppsViewModel(appLockRepository, settingsRepository, iconCache, coordinator) as T
         }
     }
 }

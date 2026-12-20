@@ -31,7 +31,9 @@ abstract class VaultGuardDatabase : RoomDatabase() {
                 context.applicationContext,
                 VaultGuardDatabase::class.java,
                 DATABASE_NAME
-            ).build()
+            )
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .build()
         }
     }
 }

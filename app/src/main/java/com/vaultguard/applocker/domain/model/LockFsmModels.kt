@@ -73,6 +73,11 @@ sealed interface LockEvent {
         val elapsedMs: Long
     ) : LockEvent
 
+    data class ProtectionStateChanged(
+        val enabled: Boolean,
+        val elapsedMs: Long
+    ) : LockEvent
+
     data class TargetLockRemoved(
         val packageName: String,
         val elapsedMs: Long

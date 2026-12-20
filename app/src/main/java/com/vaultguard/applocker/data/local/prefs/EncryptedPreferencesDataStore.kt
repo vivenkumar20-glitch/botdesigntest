@@ -72,6 +72,7 @@ class EncryptedPreferencesDataStore(
         val FAILED_ATTEMPTS = stringPreferencesKey("enc_failed_attempts")
         val LOCKOUT_UNTIL_EPOCH_MS = stringPreferencesKey("enc_lockout_until_epoch_ms")
 
+        val PROTECTION_ENABLED = stringPreferencesKey("enc_protection_enabled")
         val PRIMARY_AUTH_METHOD = stringPreferencesKey("enc_primary_auth")
         val PIN_LENGTH = stringPreferencesKey("enc_pin_length")
         val BIOMETRIC_ENABLED = stringPreferencesKey("enc_biometric_enabled")
@@ -81,6 +82,7 @@ class EncryptedPreferencesDataStore(
         val INTRUDER_SELFIE_ENABLED = stringPreferencesKey("enc_intruder_selfie")
         val INTRUDER_THRESHOLD = stringPreferencesKey("enc_intruder_threshold")
         val PROTECT_SYSTEM_SETTINGS = stringPreferencesKey("enc_protect_settings")
+        val PROTECT_UNINSTALL = stringPreferencesKey("enc_protect_uninstall")
         val LOCK_SELF_ON_LAUNCH = stringPreferencesKey("enc_lock_self")
         val OVERLAY_SHIELD_ENABLED = stringPreferencesKey("enc_overlay_shield")
         val RELOCK_MODE = stringPreferencesKey("enc_relock_mode")

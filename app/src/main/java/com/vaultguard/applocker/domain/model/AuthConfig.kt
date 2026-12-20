@@ -53,6 +53,7 @@ data class LockProfile(
 )
 
 data class VaultSettings(
+    val protectionEnabled: Boolean = true,
     val primaryAuthMethod: AuthMethod = AuthMethod.PIN,
     val pinLength: Int = 4,
     val biometricEnabled: Boolean = true,
@@ -61,7 +62,8 @@ data class VaultSettings(
     val fakeCrashMode: Boolean = false,
     val intruderSelfieEnabled: Boolean = true,
     val intruderAttemptThreshold: Int = 3,
-    val protectSystemSettings: Boolean = true,
+    val protectSystemSettings: Boolean = false,
+    val protectUninstall: Boolean = false,
     val lockVaultGuardOnLaunch: Boolean = true,
     val overlayShieldEnabled: Boolean = true,
     val reLockPolicy: ReLockPolicy = ReLockPolicy(),

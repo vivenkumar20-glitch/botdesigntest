@@ -13,9 +13,12 @@
     <string name="channel_security_desc">Alerts for unauthorized unlock attempts and service interruption recovery.</string>
 
     <string name="notif_monitor_title">VaultGuard protection active</string>
+    <string name="notif_monitor_title_paused">VaultGuard protection paused</string>
     <string name="notif_monitor_text_accessibility">Primary accessibility engine running</string>
     <string name="notif_monitor_text_fallback">Fallback UsageStats monitor active</string>
-    <string name="notif_monitor_text_paused">Protection temporarily paused</string>
+    <string name="notif_monitor_text_paused">Protection suspended — tap Resume to re-enable</string>
+    <string name="notif_action_pause">Pause Protection</string>
+    <string name="notif_action_resume">Resume Protection</string>
     <string name="notif_resume_title">Protection monitor interrupted</string>
     <string name="notif_resume_text">Tap to resume background app lock monitoring.</string>
     <string name="notif_intruder_title">Failed unlock attempts detected</string>

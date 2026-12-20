@@ -78,6 +78,7 @@ fun SecurityScreen(
     onIntruderSelfieChanged: (Boolean) -> Unit,
     onIntruderThresholdChanged: (Int) -> Unit,
     onProtectSettingsChanged: (Boolean) -> Unit,
+    onProtectUninstallChanged: (Boolean) -> Unit,
     onSelfLockChanged: (Boolean) -> Unit,
     onOverlayShieldChanged: (Boolean) -> Unit,
     onReLockModeChanged: (ReLockMode) -> Unit,
@@ -251,10 +252,17 @@ fun SecurityScreen(
                     )
                     SecurityToggleRow(
                         icon = Icons.Rounded.LockClock,
-                        title = "Protect Settings & Installer",
-                        subtitle = "Guards System Settings and Package Installer against tampering",
+                        title = "Protect System Settings",
+                        subtitle = "Off by default. When on, locks Android Settings against tampering.",
                         checked = s.protectSystemSettings,
                         onCheckedChange = onProtectSettingsChanged
+                    )
+                    SecurityToggleRow(
+                        icon = Icons.Rounded.VerifiedUser,
+                        title = "Uninstall Protection",
+                        subtitle = "Off by default. When on, locks Package Installer to block uninstalls.",
+                        checked = s.protectUninstall,
+                        onCheckedChange = onProtectUninstallChanged
                     )
                     SecurityToggleRow(
                         icon = Icons.Rounded.VerifiedUser,

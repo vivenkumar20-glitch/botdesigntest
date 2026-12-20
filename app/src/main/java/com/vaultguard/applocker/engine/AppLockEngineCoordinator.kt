@@ -35,7 +35,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
@@ -45,16 +44,10 @@ import java.time.ZonedDateTime
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-enum class SelfGateResult {
-    NOT_REQUIRED,
-    PAUSED_BYPASS,
-    ALREADY_UNLOCKED,
-    LOCK_PROMPTED
-}
-
 /**
  * Process-scoped coordinator bridging Accessibility, UsageStats fallback,
  * screen broadcasts, Room/DataStore policy caches, overlay shield, and LockActivity.
+ * Strictly excludes VaultGuard's own package so it can never self-lock via external overlays.
  */
 class AppLockEngineCoordinator(
     private val context: Context,
@@ -90,15 +83,14 @@ class AppLockEngineCoordinator(
     val captureRequests: SharedFlow<LockCommand.CaptureIntruderSelfie> = _captureRequests.asSharedFlow()
 
     /**
-     * Monotonic counter incremented atomically inside the FSM mutex whenever a credential
-     * check succeeds for VaultGuard itself. Immune to lifecycle pauses and transient
-     * Accessibility/UsageStats events that reset LockState.UnlockedGrace to Idle.
+     * Emits whenever the screen turns off so MainActivity can cleanly reset its
+     * internal session authentication flag even if OEM power management delays onStop().
      */
-    private val _selfUnlockCount = MutableStateFlow(0L)
-    val selfUnlockCount: StateFlow<Long> = _selfUnlockCount.asStateFlow()
-
-    private val _selfLockLaunchFailed = MutableStateFlow(false)
-    val selfLockLaunchFailed: StateFlow<Boolean> = _selfLockLaunchFailed.asStateFlow()
+    private val _screenOffEvents = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 8
+    )
+    val screenOffEvents: SharedFlow<Unit> = _screenOffEvents.asSharedFlow()
 
     val lockState: StateFlow<LockState> = stateMachine.state
 
@@ -123,10 +115,24 @@ class AppLockEngineCoordinator(
 
         settingsRepository.settings
             .onEach { newSettings ->
-                val prevPause = cachedSettings.value.quickPauseState
+                val prevSettings = cachedSettings.value
                 cachedSettings.value = newSettings
-                if (prevPause.pausedUntilElapsedMs != newSettings.quickPauseState.pausedUntilElapsedMs) {
-                    val now = SystemClock.elapsedRealtime()
+                val now = SystemClock.elapsedRealtime()
+                if (prevSettings.protectionEnabled != newSettings.protectionEnabled) {
+                    if (!newSettings.protectionEnabled) {
+                        overlayController.hideShield()
+                    }
+                    stateMachine.dispatch(
+                        LockEvent.ProtectionStateChanged(
+                            enabled = newSettings.protectionEnabled,
+                            elapsedMs = now
+                        ),
+                        buildPolicyContext()
+                    )
+                }
+                if (prevSettings.quickPauseState.pausedUntilElapsedMs !=
+                    newSettings.quickPauseState.pausedUntilElapsedMs
+                ) {
                     stateMachine.dispatch(
                         LockEvent.QuickPauseUpdated(
                             pausedUntilElapsedMs = if (newSettings.quickPauseState.isPaused) {
@@ -157,6 +163,9 @@ class AppLockEngineCoordinator(
     }
 
     fun onForegroundAppDetected(packageName: String, source: DetectionSource) {
+        // Unconditional hard exclusion: background engine must never lock VaultGuard itself.
+        if (packageName == context.packageName) return
+        if (isProtectionSuspended()) return
         startIfNeeded()
         val nowElapsed = SystemClock.elapsedRealtime()
         scope.launch {
@@ -177,6 +186,7 @@ class AppLockEngineCoordinator(
         val nowElapsed = SystemClock.elapsedRealtime()
         if (!isScreenOn) {
             revokeTemporarySettingsAccess()
+            _screenOffEvents.tryEmit(Unit)
         }
         scope.launch {
             stateMachine.dispatch(
@@ -187,46 +197,36 @@ class AppLockEngineCoordinator(
     }
 
     /**
-     * Authoritatively evaluates VaultGuard self-lock on launch using fresh DataStore settings
-     * rather than cached Flow state, avoiding cold-start deadlocks on a perpetual spinner.
+     * Immediately flips the in-memory Master Protection switch and dismisses any active
+     * overlay/LockActivity before DataStore finishes persisting.
      */
-    suspend fun ensureSelfLockForVaultGuardLaunch(): SelfGateResult {
-        startIfNeeded()
-        val settings = settingsRepository.getSettingsSnapshot()
-        cachedSettings.value = settings
-
-        if (!settings.isCredentialConfigured || !settings.lockVaultGuardOnLaunch) {
-            _selfLockLaunchFailed.value = false
-            return SelfGateResult.NOT_REQUIRED
-        }
-
-        val nowElapsed = SystemClock.elapsedRealtime()
-        val currentState = stateMachine.state.value
-        val pausedInFsm = currentState is LockState.Paused && nowElapsed < currentState.untilElapsedMs
-        val pausedInSettings = settings.quickPauseState.isPaused &&
-            settings.quickPauseState.pausedUntilElapsedMs > nowElapsed
-        if (pausedInFsm || pausedInSettings) {
-            _selfLockLaunchFailed.value = false
-            return SelfGateResult.PAUSED_BYPASS
-        }
-
-        if (currentState is LockState.Locked && currentState.targetPackage == context.packageName) {
-            // Re-present LockActivity in case it was dismissed or backgrounded without unlocking.
-            val launched = launchLockActivity(currentState.targetPackage, currentState.sessionId)
-            _selfLockLaunchFailed.value = !launched
-            return SelfGateResult.LOCK_PROMPTED
-        }
-
-        stateMachine.commandSubscriptionCount.first { it > 0 }
-        stateMachine.dispatch(
-            LockEvent.ForegroundAppChanged(
-                packageName = context.packageName,
-                source = DetectionSource.SELF_LAUNCH,
-                elapsedMs = nowElapsed
-            ),
-            buildPolicyContext(settingsOverride = settings)
+    fun setProtectionEnabledImmediately(enabled: Boolean) {
+        val current = cachedSettings.value
+        cachedSettings.value = current.copy(
+            protectionEnabled = enabled,
+            quickPauseState = if (enabled) {
+                com.vaultguard.applocker.domain.model.QuickPauseState()
+            } else {
+                current.quickPauseState
+            }
         )
-        return SelfGateResult.LOCK_PROMPTED
+        if (!enabled) {
+            cachedTriggerBiometricSession = -1L
+            overlayController.hideShield()
+        }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        scope.launch {
+            stateMachine.dispatch(
+                LockEvent.ProtectionStateChanged(enabled = enabled, elapsedMs = nowElapsed),
+                buildPolicyContext()
+            )
+            if (enabled) {
+                stateMachine.dispatch(
+                    LockEvent.QuickPauseUpdated(pausedUntilElapsedMs = null, elapsedMs = nowElapsed),
+                    buildPolicyContext()
+                )
+            }
+        }
     }
 
     fun consumeBiometricAutoTrigger(sessionId: Long): Boolean {
@@ -330,6 +330,8 @@ class AppLockEngineCoordinator(
 
     fun getCurrentSettingsSnapshot(): VaultSettings = cachedSettings.value
 
+    fun isProtectionEnabled(): Boolean = cachedSettings.value.protectionEnabled
+
     fun isCurrentlyPaused(): Boolean {
         val state = stateMachine.state.value
         val now = SystemClock.elapsedRealtime()
@@ -338,10 +340,13 @@ class AppLockEngineCoordinator(
                 cachedSettings.value.quickPauseState.pausedUntilElapsedMs > now)
     }
 
+    fun isProtectionSuspended(): Boolean = !isProtectionEnabled() || isCurrentlyPaused()
+
     private fun buildPolicyContext(settingsOverride: VaultSettings? = null): FsmPolicyContext {
         val activeSettings = settingsOverride ?: cachedSettings.value
         return FsmPolicyContext(
             isCredentialConfigured = activeSettings.isCredentialConfigured,
+            isProtectionEnabled = { activeSettings.protectionEnabled },
             shouldLock = { pkg, elapsedMs ->
                 val snapshot = LockPolicySnapshot(
                     directlyLockedPackages = cachedLockedPackages.value,
@@ -349,12 +354,14 @@ class AppLockEngineCoordinator(
                     settings = activeSettings,
                     selfPackageName = context.packageName,
                     protectedSettingsPackages = PackageExclusions.PROTECTED_SETTINGS_PACKAGES,
-                    settingsGrantUntilElapsedMs = settingsGrantUntilElapsedMs
+                    settingsGrantUntilElapsedMs = settingsGrantUntilElapsedMs,
+                    systemSettingsPackages = PackageExclusions.SYSTEM_SETTINGS_PACKAGES,
+                    packageInstallerPackages = PackageExclusions.PACKAGE_INSTALLER_PACKAGES
                 )
                 evaluateLockPolicy.shouldLockPackage(
                     packageName = pkg,
                     snapshot = snapshot,
-                    excludedPackages = packageExclusions.getExcludedTransientPackages(elapsedMs),
+                    excludedPackages = packageExclusions.getExcludedFromLockingPackages(elapsedMs),
                     nowDateTime = ZonedDateTime.now(),
                     nowElapsedMs = elapsedMs
                 )
@@ -368,30 +375,28 @@ class AppLockEngineCoordinator(
             fakeCrashEnabled = { activeSettings.fakeCrashMode },
             biometricEnabled = { activeSettings.biometricEnabled },
             initialLockoutUntilMs = { cachedLockoutUntilElapsedMs.get() },
-            initialFailedAttempts = { cachedFailures.get().toInt() },
-            onSelfUnlocked = {
-                _selfLockLaunchFailed.value = false
-                _selfUnlockCount.value += 1L
-            }
+            initialFailedAttempts = { cachedFailures.get().toInt() }
         )
     }
 
     private suspend fun handleCommand(command: LockCommand) {
         when (command) {
             is LockCommand.ShowLock -> {
+                // Belt-and-suspenders: never launch an external lock overlay over VaultGuard itself.
+                if (command.targetPackage == context.packageName || !cachedSettings.value.protectionEnabled) {
+                    cachedTriggerBiometricSession = -1L
+                    overlayController.hideShield()
+                    return
+                }
                 if (command.triggerBiometric) {
                     cachedTriggerBiometricSession = command.sessionId
                 } else {
                     cachedTriggerBiometricSession = -1L
                 }
-                val isSelfLock = command.targetPackage == context.packageName
-                if (cachedSettings.value.overlayShieldEnabled && !command.showFakeCrash && !isSelfLock) {
+                if (cachedSettings.value.overlayShieldEnabled && !command.showFakeCrash) {
                     overlayController.showShield()
                 }
-                val launched = launchLockActivity(command.targetPackage, command.sessionId)
-                if (isSelfLock) {
-                    _selfLockLaunchFailed.value = !launched
-                }
+                launchLockActivity(command.targetPackage, command.sessionId)
             }
             is LockCommand.HideLock -> {
                 cachedTriggerBiometricSession = -1L

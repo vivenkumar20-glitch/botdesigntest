@@ -30,6 +30,10 @@ class SettingsRepositoryImpl(
         decodeSettings(prefs.getAllDecryptedSnapshot())
     }
 
+    override suspend fun setProtectionEnabled(enabled: Boolean) {
+        prefs.putString(Keys.PROTECTION_ENABLED, enabled.toString())
+    }
+
     override suspend fun setPrimaryAuthMethod(method: AuthMethod) {
         prefs.putString(Keys.PRIMARY_AUTH_METHOD, method.name)
     }
@@ -64,6 +68,10 @@ class SettingsRepositoryImpl(
 
     override suspend fun setProtectSystemSettings(enabled: Boolean) {
         prefs.putString(Keys.PROTECT_SYSTEM_SETTINGS, enabled.toString())
+    }
+
+    override suspend fun setProtectUninstall(enabled: Boolean) {
+        prefs.putString(Keys.PROTECT_UNINSTALL, enabled.toString())
     }
 
     override suspend fun setLockVaultGuardOnLaunch(enabled: Boolean) {
@@ -107,6 +115,7 @@ class SettingsRepositoryImpl(
     override suspend fun applyRestoredSettings(settings: VaultSettings) {
         prefs.putBatch(
             mapOf(
+                Pair(Keys.PROTECTION_ENABLED, settings.protectionEnabled.toString()),
                 Pair(Keys.PRIMARY_AUTH_METHOD, settings.primaryAuthMethod.name),
                 Pair(Keys.PIN_LENGTH, settings.pinLength.coerceIn(4, 6).toString()),
                 Pair(Keys.BIOMETRIC_ENABLED, settings.biometricEnabled.toString()),
@@ -116,6 +125,7 @@ class SettingsRepositoryImpl(
                 Pair(Keys.INTRUDER_SELFIE_ENABLED, settings.intruderSelfieEnabled.toString()),
                 Pair(Keys.INTRUDER_THRESHOLD, settings.intruderAttemptThreshold.coerceIn(1, 10).toString()),
                 Pair(Keys.PROTECT_SYSTEM_SETTINGS, settings.protectSystemSettings.toString()),
+                Pair(Keys.PROTECT_UNINSTALL, settings.protectUninstall.toString()),
                 Pair(Keys.LOCK_SELF_ON_LAUNCH, settings.lockVaultGuardOnLaunch.toString()),
                 Pair(Keys.OVERLAY_SHIELD_ENABLED, settings.overlayShieldEnabled.toString()),
                 Pair(Keys.RELOCK_MODE, settings.reLockPolicy.mode.name),
@@ -146,6 +156,7 @@ class SettingsRepositoryImpl(
         val hasPattern = !map[Keys.PATTERN_HASH.name].isNullOrBlank()
 
         return VaultSettings(
+            protectionEnabled = map[Keys.PROTECTION_ENABLED.name]?.toBooleanStrictOrNull() ?: true,
             primaryAuthMethod = map[Keys.PRIMARY_AUTH_METHOD.name]
                 ?.let { runCatching { AuthMethod.valueOf(it) }.getOrNull() }
                 ?: AuthMethod.PIN,
@@ -156,7 +167,8 @@ class SettingsRepositoryImpl(
             fakeCrashMode = map[Keys.FAKE_CRASH_MODE.name]?.toBooleanStrictOrNull() ?: false,
             intruderSelfieEnabled = map[Keys.INTRUDER_SELFIE_ENABLED.name]?.toBooleanStrictOrNull() ?: true,
             intruderAttemptThreshold = map[Keys.INTRUDER_THRESHOLD.name]?.toIntOrNull()?.coerceIn(1, 10) ?: 3,
-            protectSystemSettings = map[Keys.PROTECT_SYSTEM_SETTINGS.name]?.toBooleanStrictOrNull() ?: true,
+            protectSystemSettings = map[Keys.PROTECT_SYSTEM_SETTINGS.name]?.toBooleanStrictOrNull() ?: false,
+            protectUninstall = map[Keys.PROTECT_UNINSTALL.name]?.toBooleanStrictOrNull() ?: false,
             lockVaultGuardOnLaunch = map[Keys.LOCK_SELF_ON_LAUNCH.name]?.toBooleanStrictOrNull() ?: true,
             overlayShieldEnabled = map[Keys.OVERLAY_SHIELD_ENABLED.name]?.toBooleanStrictOrNull() ?: true,
             reLockPolicy = ReLockPolicy(

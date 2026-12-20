@@ -1,31 +1,30 @@
 package com.vaultguard.applocker.ui.main
 
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.layout.Arrangement
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.vaultguard.applocker.VaultGuardApp
 import com.vaultguard.applocker.engine.AppMonitorForegroundService
-import com.vaultguard.applocker.engine.SelfGateResult
 import com.vaultguard.applocker.ui.components.VaultLoadingIndicator
+import com.vaultguard.applocker.ui.lock.LockScreen
 import com.vaultguard.applocker.ui.main.screens.SetupGateScreen
 import com.vaultguard.applocker.ui.main.viewmodel.AppsViewModel
 import com.vaultguard.applocker.ui.main.viewmodel.IntruderViewModel
@@ -40,19 +39,25 @@ class MainActivity : FragmentActivity() {
     private val app: VaultGuardApp
         get() = application as VaultGuardApp
 
-    private val startEpoch = mutableIntStateOf(0)
-
     private val mainViewModel: MainViewModel by viewModels {
+        val c = app.container
         MainViewModel.Factory(
-            settingsRepository = app.container.settingsRepository,
-            authRepository = app.container.authRepository,
-            initialSelfUnlockCount = app.container.engineCoordinator.selfUnlockCount.value
+            selfPackageName = packageName,
+            settingsRepository = c.settingsRepository,
+            authRepository = c.authRepository,
+            verifyCredentialUseCase = c.verifyCredentialUseCase,
+            appIconCache = c.appIconCache
         )
     }
 
     private val appsViewModel: AppsViewModel by viewModels {
         val c = app.container
-        AppsViewModel.Factory(c.appLockRepository, c.settingsRepository, c.appIconCache)
+        AppsViewModel.Factory(
+            appLockRepository = c.appLockRepository,
+            settingsRepository = c.settingsRepository,
+            iconCache = c.appIconCache,
+            coordinator = c.engineCoordinator
+        )
     }
 
     private val profilesViewModel: ProfilesViewModel by viewModels {
@@ -92,6 +97,9 @@ class MainActivity : FragmentActivity() {
         IntruderViewModel.Factory(app.container.intruderRepository)
     }
 
+    private var biometricPromptInFlight = false
+    private var activeBiometricPrompt: BiometricPrompt? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -99,91 +107,74 @@ class MainActivity : FragmentActivity() {
         app.container.engineCoordinator.startIfNeeded()
         AppMonitorForegroundService.startSafely(this)
 
+        observeScreenOffEvents()
+        observeGateIntruderCaptures()
+
         setContent {
-            val mainState by mainViewModel.uiState.collectAsStateWithLifecycle()
-            val selfUnlockCount by app.container.engineCoordinator.selfUnlockCount.collectAsStateWithLifecycle()
-            val selfLockLaunchFailed by app.container.engineCoordinator.selfLockLaunchFailed.collectAsStateWithLifecycle()
-            val sessionAuthed by mainViewModel.sessionAuthenticated.collectAsStateWithLifecycle()
-            val currentStartEpoch by startEpoch
-            val uiScope = rememberCoroutineScope()
+            val state by mainViewModel.uiState.collectAsStateWithLifecycle()
+            val canUseBio = canAuthenticateStrongBiometric()
 
-            val isSessionAuthenticated = sessionAuthed ||
-                selfUnlockCount > mainViewModel.baselineSelfUnlockCount
-
-            LaunchedEffect(selfUnlockCount) {
-                if (selfUnlockCount > mainViewModel.baselineSelfUnlockCount) {
-                    mainViewModel.markSessionAuthenticated()
+            LaunchedEffect(state.gateState) {
+                val isLocked = state.gateState == MainGateState.Locked
+                applyWindowSecurity(locked = isLocked)
+                if (!isLocked) {
+                    cancelActiveBiometric()
                 }
             }
 
-            // Trigger self-lock once settings are loaded and a credential is already configured.
-            val requiresSelfGate = !mainState.isLoading &&
-                mainState.isCredentialConfigured &&
-                mainState.lockVaultGuardOnLaunch &&
-                !mainState.isQuickPaused &&
-                !isSessionAuthenticated
-
-            LaunchedEffect(mainState.isLoading, requiresSelfGate, currentStartEpoch) {
-                if (!mainState.isLoading && requiresSelfGate) {
-                    val outcome = app.container.engineCoordinator.ensureSelfLockForVaultGuardLaunch()
-                    if (outcome == SelfGateResult.PAUSED_BYPASS ||
-                        outcome == SelfGateResult.ALREADY_UNLOCKED
-                    ) {
-                        mainViewModel.markSessionAuthenticated()
-                    }
+            LaunchedEffect(
+                state.gateState,
+                state.lockUiState.sessionId,
+                state.lockUiState.lockoutRemainingSeconds
+            ) {
+                if (state.gateState == MainGateState.Locked &&
+                    state.lockUiState.biometricEnabled &&
+                    state.lockUiState.lockoutRemainingSeconds == 0 &&
+                    canUseBio &&
+                    mainViewModel.consumeBiometricAutoTrigger()
+                ) {
+                    launchBiometricPrompt()
                 }
             }
 
-            VaultGuardTheme(themeMode = mainState.themeMode) {
-                when {
-                    mainState.isLoading || requiresSelfGate -> {
+            when (state.gateState) {
+                MainGateState.Loading -> {
+                    VaultGuardTheme(themeMode = state.themeMode) {
                         Surface(modifier = Modifier.fillMaxSize()) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp)
-                            ) {
-                                if (requiresSelfGate && selfLockLaunchFailed) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Text(
-                                            text = "VaultGuard is locked",
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
-                                        Button(
-                                            onClick = {
-                                                uiScope.launch {
-                                                    val outcome = app.container.engineCoordinator
-                                                        .ensureSelfLockForVaultGuardLaunch()
-                                                    if (outcome == SelfGateResult.PAUSED_BYPASS ||
-                                                        outcome == SelfGateResult.ALREADY_UNLOCKED
-                                                    ) {
-                                                        mainViewModel.markSessionAuthenticated()
-                                                    }
-                                                }
-                                            }
-                                        ) {
-                                            Text("Unlock VaultGuard")
-                                        }
-                                    }
-                                } else {
-                                    VaultLoadingIndicator()
-                                }
+                            Box(contentAlignment = Alignment.Center) {
+                                VaultLoadingIndicator()
                             }
                         }
                     }
-                    !mainState.isCredentialConfigured -> {
+                }
+                MainGateState.SetupRequired -> {
+                    VaultGuardTheme(themeMode = state.themeMode) {
                         SetupGateScreen(
-                            externalError = mainState.setupError,
+                            externalError = state.setupError,
                             onCompletePin = mainViewModel::completePinSetup,
                             onCompletePattern = mainViewModel::completePatternSetup,
                             onClearError = mainViewModel::clearSetupError
                         )
                     }
-                    else -> {
+                }
+                MainGateState.Locked -> {
+                    VaultGuardTheme(forceDark = true) {
+                        LockScreen(
+                            state = state.lockUiState,
+                            iconCache = mainViewModel.iconCache,
+                            canUseBiometric = canUseBio,
+                            onDigit = mainViewModel::onGateDigit,
+                            onBackspace = mainViewModel::onGateBackspace,
+                            onPatternComplete = mainViewModel::onGatePatternComplete,
+                            onBiometricRequest = ::launchBiometricPrompt,
+                            onSwitchAuthMethod = mainViewModel::onGateSwitchAuthMethod,
+                            onRevealFromFakeCrash = {},
+                            onCloseToHome = { moveTaskToBack(true) }
+                        )
+                    }
+                }
+                MainGateState.Ready -> {
+                    VaultGuardTheme(themeMode = state.themeMode) {
                         VaultGuardRootScaffold(
                             appsViewModel = appsViewModel,
                             profilesViewModel = profilesViewModel,
@@ -197,13 +188,118 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        startEpoch.intValue += 1
-    }
-
     override fun onResume() {
         super.onResume()
         settingsViewModel.refreshPermissions()
+        mainViewModel.refreshCredentialFlags()
+    }
+
+    override fun onStop() {
+        if (!isChangingConfigurations && !biometricPromptInFlight) {
+            mainViewModel.lockSession()
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        cancelActiveBiometric()
+        super.onDestroy()
+    }
+
+    private fun observeScreenOffEvents() {
+        lifecycleScope.launch {
+            app.container.engineCoordinator.screenOffEvents.collect {
+                mainViewModel.lockSession()
+            }
+        }
+    }
+
+    private fun observeGateIntruderCaptures() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                mainViewModel.intruderCaptureRequests.collect { request ->
+                    val photoPath = app.container.selfieCaptureManager.captureEncryptedSelfie(
+                        lifecycleOwner = this@MainActivity
+                    )
+                    app.container.engineCoordinator.recordIntruderAndAlert(
+                        packageName = packageName,
+                        failedAttempts = request.failedAttemptCount,
+                        authMethod = request.authMethod,
+                        encryptedPhotoPath = photoPath
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyWindowSecurity(locked: Boolean) {
+        if (locked) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!locked)
+        }
+    }
+
+    private fun canAuthenticateStrongBiometric(): Boolean {
+        val manager = BiometricManager.from(this)
+        return manager.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    private fun launchBiometricPrompt() {
+        if (biometricPromptInFlight || isFinishing || isDestroyed) return
+        if (!canAuthenticateStrongBiometric()) return
+
+        val cipher = app.container.cryptoManager.createBiometricEncryptCipher()
+        if (cipher == null) {
+            mainViewModel.onGateBiometricNotice("Biometrics changed. Enter PIN/Pattern once to re-enable.")
+            return
+        }
+
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    biometricPromptInFlight = false
+                    mainViewModel.onGateBiometricAuthenticated()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    biometricPromptInFlight = false
+                    if (errorCode == BiometricPrompt.ERROR_LOCKOUT ||
+                        errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT
+                    ) {
+                        mainViewModel.onGateBiometricNotice("Biometric locked. Use PIN or Pattern.")
+                    }
+                }
+
+                override fun onAuthenticationFailed() {
+                    // Handled by system biometric UI; credential fallback remains available.
+                }
+            }
+        )
+
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock VaultGuard")
+            .setSubtitle("Verify your identity to continue")
+            .setNegativeButtonText("Use PIN / Pattern")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .setConfirmationRequired(false)
+            .build()
+
+        activeBiometricPrompt = prompt
+        biometricPromptInFlight = true
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    private fun cancelActiveBiometric() {
+        activeBiometricPrompt?.cancelAuthentication()
+        activeBiometricPrompt = null
+        biometricPromptInFlight = false
     }
 }

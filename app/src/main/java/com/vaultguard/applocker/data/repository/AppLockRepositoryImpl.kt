@@ -54,6 +54,7 @@ class AppLockRepositoryImpl(
 
     override suspend fun refreshInstalledApps() {
         val loaded = withContext(Dispatchers.IO) {
+            packageExclusions.refresh(android.os.SystemClock.elapsedRealtime())
             val pm = context.packageManager
             val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
@@ -64,8 +65,7 @@ class AppLockRepositoryImpl(
             apps.asSequence()
                 .filter { app ->
                     !packageExclusions.isUnselectableSystemCore(app.packageName) &&
-                        (pm.getLaunchIntentForPackage(app.packageName) != null ||
-                            app.packageName in PackageExclusions.PROTECTED_SETTINGS_PACKAGES)
+                        pm.getLaunchIntentForPackage(app.packageName) != null
                 }
                 .map { app ->
                     val label = runCatching { pm.getApplicationLabel(app).toString() }

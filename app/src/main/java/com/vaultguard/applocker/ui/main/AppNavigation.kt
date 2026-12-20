@@ -156,6 +156,7 @@ fun VaultGuardRootScaffold(
                         onQueryChange = appsViewModel::onQueryChange,
                         onFilterChange = appsViewModel::onFilterChange,
                         onToggleLock = appsViewModel::onToggleAppLock,
+                        onToggleProtectionEnabled = appsViewModel::onToggleProtectionEnabled,
                         onQuickPauseSelect = appsViewModel::onToggleQuickPause,
                         onRefresh = appsViewModel::refreshApps
                     )
@@ -190,6 +191,7 @@ fun VaultGuardRootScaffold(
                         onIntruderSelfieChanged = securityViewModel::setIntruderSelfieEnabled,
                         onIntruderThresholdChanged = securityViewModel::setIntruderThreshold,
                         onProtectSettingsChanged = securityViewModel::setProtectSystemSettings,
+                        onProtectUninstallChanged = securityViewModel::setProtectUninstall,
                         onSelfLockChanged = securityViewModel::setLockVaultGuardOnLaunch,
                         onOverlayShieldChanged = securityViewModel::setOverlayShieldEnabled,
                         onReLockModeChanged = securityViewModel::setReLockMode,

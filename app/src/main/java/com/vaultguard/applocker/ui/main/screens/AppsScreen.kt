@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Card
@@ -78,6 +79,7 @@ fun AppsScreen(
     onQueryChange: (String) -> Unit,
     onFilterChange: (AppFilter) -> Unit,
     onToggleLock: (String, Boolean) -> Unit,
+    onToggleProtectionEnabled: (Boolean) -> Unit,
     onQuickPauseSelect: (Int?) -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -157,6 +159,81 @@ fun AppsScreen(
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding())
         ) {
+            // Prominent Master Protection Kill Switch
+            val active = state.protectionEnabled && !state.quickPause.isPaused
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable { onToggleProtectionEnabled(!state.protectionEnabled) },
+                colors = CardDefaults.cardColors(
+                    containerColor = if (active) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    }
+                ),
+                shape = MaterialTheme.shapes.large
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (active) Icons.Rounded.Shield else Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = if (active) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (state.protectionEnabled) {
+                                if (state.quickPause.isPaused) "Protection Paused" else "Protection Active"
+                            } else {
+                                "Protection Disabled"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            }
+                        )
+                        Text(
+                            text = if (state.protectionEnabled) {
+                                if (state.quickPause.isPaused) {
+                                    "Tap Resume or toggle to re-enable locking immediately"
+                                } else {
+                                    "Guarding ${state.lockedCount} locked app(s) — flip to suspend instantly"
+                                }
+                            } else {
+                                "All app locking is immediately suspended"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (active) {
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                            }
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = state.protectionEnabled,
+                        onCheckedChange = onToggleProtectionEnabled
+                    )
+                }
+            }
+
             AnimatedVisibility(
                 visible = state.quickPause.isPaused,
                 enter = fadeIn(),

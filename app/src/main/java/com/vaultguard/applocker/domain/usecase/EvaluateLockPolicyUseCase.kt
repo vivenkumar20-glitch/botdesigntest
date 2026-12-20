@@ -10,8 +10,10 @@ data class LockPolicySnapshot(
     val profiles: List<LockProfile>,
     val settings: VaultSettings,
     val selfPackageName: String,
-    val protectedSettingsPackages: Set<String>,
-    val settingsGrantUntilElapsedMs: Long = 0L
+    val protectedSettingsPackages: Set<String> = emptySet(),
+    val settingsGrantUntilElapsedMs: Long = 0L,
+    val systemSettingsPackages: Set<String> = protectedSettingsPackages.filter { it == "com.android.settings" }.toSet(),
+    val packageInstallerPackages: Set<String> = protectedSettingsPackages.filter { it != "com.android.settings" }.toSet()
 )
 
 class EvaluateLockPolicyUseCase {
@@ -21,6 +23,8 @@ class EvaluateLockPolicyUseCase {
         nowDateTime: ZonedDateTime = ZonedDateTime.now(),
         nowElapsedMs: Long
     ): Set<String> {
+        if (!snapshot.settings.protectionEnabled) return emptySet()
+
         val result = HashSet<String>(snapshot.directlyLockedPackages)
 
         for (profile in snapshot.profiles) {
@@ -29,12 +33,23 @@ class EvaluateLockPolicyUseCase {
             }
         }
 
-        if (snapshot.settings.protectSystemSettings && nowElapsedMs >= snapshot.settingsGrantUntilElapsedMs) {
-            result.addAll(snapshot.protectedSettingsPackages)
+        val grantActive = nowElapsedMs < snapshot.settingsGrantUntilElapsedMs
+
+        if (snapshot.settings.protectSystemSettings && !grantActive) {
+            result.addAll(snapshot.systemSettingsPackages)
+        } else {
+            // Never lock System Settings unless explicitly enabled and outside temp grant window.
+            result.removeAll(snapshot.systemSettingsPackages)
         }
 
-        // Never lock VaultGuard via external accessibility/usage detection loops;
-        // self-lock is gated cleanly inside MainActivity.
+        if (snapshot.settings.protectUninstall && !grantActive) {
+            result.addAll(snapshot.packageInstallerPackages)
+        } else {
+            // Never lock Package Installers unless Uninstall Protection is explicitly enabled.
+            result.removeAll(snapshot.packageInstallerPackages)
+        }
+
+        // Never lock VaultGuard via external accessibility/usage detection loops.
         result.remove(snapshot.selfPackageName)
         return result
     }
@@ -80,6 +95,7 @@ class EvaluateLockPolicyUseCase {
         nowElapsedMs: Long
     ): Boolean {
         if (packageName.isBlank()) return false
+        if (!snapshot.settings.protectionEnabled) return false
         if (packageName == snapshot.selfPackageName) return false
         if (packageName in excludedPackages) return false
 

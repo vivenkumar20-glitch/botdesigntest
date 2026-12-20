@@ -64,6 +64,12 @@ class LockActivity : FragmentActivity() {
 
         super.onCreate(savedInstanceState)
 
+        // Belt-and-suspenders: LockActivity must never lock VaultGuard itself.
+        if (intent.getStringExtra(EXTRA_TARGET_PACKAGE) == packageName) {
+            finishWithoutAnimation()
+            return
+        }
+
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
@@ -127,6 +133,10 @@ class LockActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getStringExtra(EXTRA_TARGET_PACKAGE) == packageName) {
+            finishWithoutAnimation()
+            return
+        }
     }
 
     override fun onDestroy() {
