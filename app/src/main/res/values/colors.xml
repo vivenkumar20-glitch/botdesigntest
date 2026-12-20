@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#132A3E</color>
+    <color name="ic_calc_background">#1F2937</color>
+    <color name="ic_notes_background">#3B2F0E</color>
+    <color name="window_light_bg">#F7F9FC</color>
+    <color name="window_dark_bg">#0E141B</color>
+</resources>

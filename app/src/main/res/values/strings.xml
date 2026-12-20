@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VaultGuard</string>
+    <string name="disguise_calculator_name">Calculator</string>
+    <string name="disguise_notes_name">Notes</string>
+
+    <string name="accessibility_service_label">VaultGuard App Protection</string>
+    <string name="accessibility_service_description">Detects when a protected app opens so VaultGuard can display the authentication screen immediately. Does not read screen text, messages, or passwords.</string>
+
+    <string name="channel_monitor_name">Protection Monitor</string>
+    <string name="channel_monitor_desc">Keeps VaultGuard fallback app detection active for zero-gap protection.</string>
+    <string name="channel_security_name">Security Alerts</string>
+    <string name="channel_security_desc">Alerts for unauthorized unlock attempts and service interruption recovery.</string>
+
+    <string name="notif_monitor_title">VaultGuard protection active</string>
+    <string name="notif_monitor_text_accessibility">Primary accessibility engine running</string>
+    <string name="notif_monitor_text_fallback">Fallback UsageStats monitor active</string>
+    <string name="notif_monitor_text_paused">Protection temporarily paused</string>
+    <string name="notif_resume_title">Protection monitor interrupted</string>
+    <string name="notif_resume_text">Tap to resume background app lock monitoring.</string>
+    <string name="notif_intruder_title">Failed unlock attempts detected</string>
+    <string name="notif_intruder_text">%1$d consecutive failed attempts on %2$s.</string>
+</resources>
