@@ -469,7 +469,7 @@ class MainViewModel(
                 settingsRepository = settingsRepository,
                 authRepository = authRepository,
                 verifyCredentialUseCase = verifyCredentialUseCase,
-                appIconCache = appIconCache
+                iconCache = appIconCache
             ) as T
         }
     }
