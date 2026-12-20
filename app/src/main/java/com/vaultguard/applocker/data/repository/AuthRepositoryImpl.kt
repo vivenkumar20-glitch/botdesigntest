@@ -35,8 +35,8 @@ class AuthRepositoryImpl(
             }
             prefs.putBatch(
                 mapOf(
-                    Keys.PIN_HASH to hashed,
-                    Keys.CREDENTIAL_CONFIGURED to "true"
+                    Pair(Keys.PIN_HASH, hashed),
+                    Pair(Keys.CREDENTIAL_CONFIGURED, "true")
                 )
             )
             cryptoManager.rotateBiometricKey()
@@ -48,8 +48,8 @@ class AuthRepositoryImpl(
             val hashed = CredentialHasher.hashPattern(nodes)
             prefs.putBatch(
                 mapOf(
-                    Keys.PATTERN_HASH to hashed,
-                    Keys.CREDENTIAL_CONFIGURED to "true"
+                    Pair(Keys.PATTERN_HASH, hashed),
+                    Pair(Keys.CREDENTIAL_CONFIGURED, "true")
                 )
             )
             cryptoManager.rotateBiometricKey()
@@ -82,9 +82,12 @@ class AuthRepositoryImpl(
         withContext(Dispatchers.IO) {
             prefs.putBatch(
                 mapOf(
-                    Keys.PIN_HASH to pinRecord,
-                    Keys.PATTERN_HASH to patternRecord,
-                    Keys.CREDENTIAL_CONFIGURED to (!pinRecord.isNullOrBlank() || !patternRecord.isNullOrBlank()).toString()
+                    Pair(Keys.PIN_HASH, pinRecord),
+                    Pair(Keys.PATTERN_HASH, patternRecord),
+                    Pair(
+                        Keys.CREDENTIAL_CONFIGURED,
+                        (!pinRecord.isNullOrBlank() || !patternRecord.isNullOrBlank()).toString()
+                    )
                 )
             )
             cryptoManager.rotateBiometricKey()
@@ -107,8 +110,8 @@ class AuthRepositoryImpl(
         val lockoutUntilElapsed = if (lockoutMs > 0L) nowElapsedMs + lockoutMs else 0L
         prefs.putBatch(
             mapOf(
-                Keys.FAILED_ATTEMPTS to count.toString(),
-                Keys.LOCKOUT_UNTIL_EPOCH_MS to lockoutUntilEpoch.toString()
+                Pair(Keys.FAILED_ATTEMPTS, count.toString()),
+                Pair(Keys.LOCKOUT_UNTIL_EPOCH_MS, lockoutUntilEpoch.toString())
             )
         )
         count to lockoutUntilElapsed
@@ -118,8 +121,8 @@ class AuthRepositoryImpl(
         withContext(Dispatchers.IO) {
             prefs.putBatch(
                 mapOf(
-                    Keys.FAILED_ATTEMPTS to "0",
-                    Keys.LOCKOUT_UNTIL_EPOCH_MS to "0"
+                    Pair(Keys.FAILED_ATTEMPTS, "0"),
+                    Pair(Keys.LOCKOUT_UNTIL_EPOCH_MS, "0")
                 )
             )
         }

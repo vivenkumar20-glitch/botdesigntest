@@ -77,8 +77,8 @@ class SettingsRepositoryImpl(
     override suspend fun setReLockPolicy(policy: ReLockPolicy) {
         prefs.putBatch(
             mapOf(
-                Keys.RELOCK_MODE to policy.mode.name,
-                Keys.RELOCK_GRACE_SECONDS to policy.gracePeriodSeconds.coerceIn(5, 3600).toString()
+                Pair(Keys.RELOCK_MODE, policy.mode.name),
+                Pair(Keys.RELOCK_GRACE_SECONDS, policy.gracePeriodSeconds.coerceIn(5, 3600).toString())
             )
         )
     }
@@ -107,22 +107,22 @@ class SettingsRepositoryImpl(
     override suspend fun applyRestoredSettings(settings: VaultSettings) {
         prefs.putBatch(
             mapOf(
-                Keys.PRIMARY_AUTH_METHOD to settings.primaryAuthMethod.name,
-                Keys.PIN_LENGTH to settings.pinLength.coerceIn(4, 6).toString(),
-                Keys.BIOMETRIC_ENABLED to settings.biometricEnabled.toString(),
-                Keys.SCRAMBLE_KEYPAD to settings.scrambleKeypad.toString(),
-                Keys.INVISIBLE_PATTERN_LINE to settings.invisiblePatternLine.toString(),
-                Keys.FAKE_CRASH_MODE to settings.fakeCrashMode.toString(),
-                Keys.INTRUDER_SELFIE_ENABLED to settings.intruderSelfieEnabled.toString(),
-                Keys.INTRUDER_THRESHOLD to settings.intruderAttemptThreshold.coerceIn(1, 10).toString(),
-                Keys.PROTECT_SYSTEM_SETTINGS to settings.protectSystemSettings.toString(),
-                Keys.LOCK_SELF_ON_LAUNCH to settings.lockVaultGuardOnLaunch.toString(),
-                Keys.OVERLAY_SHIELD_ENABLED to settings.overlayShieldEnabled.toString(),
-                Keys.RELOCK_MODE to settings.reLockPolicy.mode.name,
-                Keys.RELOCK_GRACE_SECONDS to settings.reLockPolicy.gracePeriodSeconds.coerceIn(5, 3600).toString(),
-                Keys.THEME_MODE to settings.themeMode.name,
-                Keys.DISGUISE_MODE to settings.disguiseMode.name,
-                Keys.CREDENTIAL_CONFIGURED to settings.isCredentialConfigured.toString()
+                Pair(Keys.PRIMARY_AUTH_METHOD, settings.primaryAuthMethod.name),
+                Pair(Keys.PIN_LENGTH, settings.pinLength.coerceIn(4, 6).toString()),
+                Pair(Keys.BIOMETRIC_ENABLED, settings.biometricEnabled.toString()),
+                Pair(Keys.SCRAMBLE_KEYPAD, settings.scrambleKeypad.toString()),
+                Pair(Keys.INVISIBLE_PATTERN_LINE, settings.invisiblePatternLine.toString()),
+                Pair(Keys.FAKE_CRASH_MODE, settings.fakeCrashMode.toString()),
+                Pair(Keys.INTRUDER_SELFIE_ENABLED, settings.intruderSelfieEnabled.toString()),
+                Pair(Keys.INTRUDER_THRESHOLD, settings.intruderAttemptThreshold.coerceIn(1, 10).toString()),
+                Pair(Keys.PROTECT_SYSTEM_SETTINGS, settings.protectSystemSettings.toString()),
+                Pair(Keys.LOCK_SELF_ON_LAUNCH, settings.lockVaultGuardOnLaunch.toString()),
+                Pair(Keys.OVERLAY_SHIELD_ENABLED, settings.overlayShieldEnabled.toString()),
+                Pair(Keys.RELOCK_MODE, settings.reLockPolicy.mode.name),
+                Pair(Keys.RELOCK_GRACE_SECONDS, settings.reLockPolicy.gracePeriodSeconds.coerceIn(5, 3600).toString()),
+                Pair(Keys.THEME_MODE, settings.themeMode.name),
+                Pair(Keys.DISGUISE_MODE, settings.disguiseMode.name),
+                Pair(Keys.CREDENTIAL_CONFIGURED, settings.isCredentialConfigured.toString())
             )
         )
     }
