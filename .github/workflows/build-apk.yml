@@ -49,7 +49,59 @@ jobs:
           chmod +x gradlew
 
       - name: Run unit tests and assemble debug APK
-        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleDebug 2>&1 | tee /tmp/gradle-build.log
+
+      - name: Report Gradle failure details
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os, re, glob
+          from pathlib import Path
+
+          log_path = Path("/tmp/gradle-build.log")
+          text = log_path.read_text(errors="replace") if log_path.exists() else ""
+          lines = text.splitlines()
+
+          def emit(title, body):
+              body = body.strip()
+              if not body:
+                  return
+              esc = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title={title}::{esc}")
+
+          key_lines = [
+              l for l in lines
+              if re.search(r"^(e: |w: .*(error|deprecated)|> Task .* FAILED|FAILURE:|> A failure occurred|> Could not |> Dependency |> The minCompileSdk|Execution failed)", l)
+              or "Exception" in l
+              or "Unresolved reference" in l
+              or "Type mismatch" in l
+              or "Argument type mismatch" in l
+              or "FAILED" in l
+              or "ERROR:" in l
+          ]
+          if key_lines:
+              chunk = "\n".join(key_lines)
+              for idx in range(0, min(len(chunk), 7500), 1500):
+                  emit(f"GradleError-{idx//1500 + 1}", chunk[idx:idx+1500])
+
+          # Include What went wrong block if present
+          if "* What went wrong:" in text:
+              after = text.split("* What went wrong:", 1)[1]
+              block = after.split("* Try:", 1)[0].strip()
+              emit("WhatWentWrong", block[:2500])
+
+          # Include failing JUnit XML summaries if any
+          for xml in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              content = Path(xml).read_text(errors="replace")
+              if "<failure" in content or "<error" in content:
+                  emit(f"TestFail-{Path(xml).stem}", content[:2500])
+
+          # Always include tail of log
+          tail = "\n".join(lines[-80:])
+          emit("GradleLogTail", tail[-2500:])
+          PY
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
