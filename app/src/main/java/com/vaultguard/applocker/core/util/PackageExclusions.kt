@@ -29,7 +29,19 @@ class PackageExclusions(private val context: Context) {
             addAll(STATIC_SYSTEM_TRANSIENT)
             addAll(cachedImes)
             // Note: Launchers are NOT excluded as transient (so returning Home revokes IMMEDIATE leases),
-            // but they are never lockable in UI lists.
+            // but getExcludedFromLockingPackages() strictly prevents them from ever being locked.
+        }
+    }
+
+    fun getExcludedFromLockingPackages(nowElapsedMs: Long): Set<String> {
+        if (nowElapsedMs - lastRefreshMs > REFRESH_INTERVAL_MS || cachedLaunchers.isEmpty()) {
+            refresh(nowElapsedMs)
+        }
+        return buildSet {
+            add(context.packageName)
+            addAll(STATIC_SYSTEM_TRANSIENT)
+            addAll(cachedImes)
+            addAll(cachedLaunchers)
         }
     }
 
@@ -44,7 +56,9 @@ class PackageExclusions(private val context: Context) {
         return packageName == context.packageName ||
             packageName in STATIC_SYSTEM_TRANSIENT ||
             packageName in cachedImes ||
-            packageName in cachedLaunchers
+            packageName in cachedLaunchers ||
+            packageName in PACKAGE_INSTALLER_PACKAGES ||
+            packageName in SYSTEM_SETTINGS_PACKAGES
     }
 
     fun refresh(nowElapsedMs: Long) {
@@ -82,13 +96,22 @@ class PackageExclusions(private val context: Context) {
     companion object {
         private const val REFRESH_INTERVAL_MS = 30_000L
 
-        val PROTECTED_SETTINGS_PACKAGES: Set<String> = setOf(
-            "com.android.settings",
+        val SYSTEM_SETTINGS_PACKAGES: Set<String> = setOf(
+            "com.android.settings"
+        )
+
+        val PACKAGE_INSTALLER_PACKAGES: Set<String> = setOf(
             "com.android.packageinstaller",
             "com.google.android.packageinstaller",
             "com.samsung.android.packageinstaller",
-            "com.miui.packageinstaller"
+            "com.miui.packageinstaller",
+            "com.oplus.packageinstaller",
+            "com.coloros.packageinstaller",
+            "com.vivo.packageinstaller",
+            "com.huawei.packageinstaller"
         )
+
+        val PROTECTED_SETTINGS_PACKAGES: Set<String> = SYSTEM_SETTINGS_PACKAGES + PACKAGE_INSTALLER_PACKAGES
 
         private val STATIC_SYSTEM_TRANSIENT: Set<String> = setOf(
             "com.android.systemui",
@@ -96,6 +119,7 @@ class PackageExclusions(private val context: Context) {
             "com.android.permissioncontroller",
             "com.google.android.permissioncontroller",
             "com.android.biometric",
+            "com.samsung.android.biometrics.app.setting",
             "com.android.intentresolver",
             "android",
             "com.google.android.gms.ui"

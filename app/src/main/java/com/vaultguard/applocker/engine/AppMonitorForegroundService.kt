@@ -2,6 +2,7 @@ package com.vaultguard.applocker.engine
 
 import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.Service
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
@@ -85,11 +86,32 @@ class AppMonitorForegroundService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        when (intent?.action) {
+            ACTION_PAUSE_PROTECTION -> handleProtectionAction(enabled = false)
+            ACTION_RESUME_PROTECTION -> handleProtectionAction(enabled = true)
+        }
         promoteToForeground()
         if (pollJob?.isActive != true) {
             startMonitoringLoop()
         }
         return Service.START_STICKY
+    }
+
+    private fun handleProtectionAction(enabled: Boolean) {
+        val app = application as? VaultGuardApp ?: return
+        app.container.engineCoordinator.setProtectionEnabledImmediately(enabled)
+        lifecycleScope.launch(Dispatchers.IO) {
+            app.container.settingsRepository.setProtectionEnabled(enabled)
+            if (enabled) {
+                app.container.settingsRepository.setQuickPause(
+                    durationMs = null,
+                    nowEpochMs = System.currentTimeMillis(),
+                    nowElapsedMs = android.os.SystemClock.elapsedRealtime()
+                )
+            }
+            updateMonitorNotification()
+        }
+        updateMonitorNotification()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -167,15 +189,21 @@ class AppMonitorForegroundService : LifecycleService() {
         pollJob = lifecycleScope.launch(Dispatchers.Default) {
             var lastAccessibilityHealthy = false
             var lastPausedState = false
+            var lastProtectionEnabled = true
             while (isActive) {
                 val app = application as? VaultGuardApp ?: break
                 val coordinator = app.container.engineCoordinator
                 val accessibilityHealthy = AppMonitorAccessibilityService.isConnected.value
+                val protectionEnabled = coordinator.isProtectionEnabled()
                 val paused = coordinator.isCurrentlyPaused()
 
-                if (accessibilityHealthy != lastAccessibilityHealthy || paused != lastPausedState) {
+                if (accessibilityHealthy != lastAccessibilityHealthy ||
+                    paused != lastPausedState ||
+                    protectionEnabled != lastProtectionEnabled
+                ) {
                     lastAccessibilityHealthy = accessibilityHealthy
                     lastPausedState = paused
+                    lastProtectionEnabled = protectionEnabled
                     updateMonitorNotification()
                 }
 
@@ -184,9 +212,13 @@ class AppMonitorForegroundService : LifecycleService() {
                     continue
                 }
 
-                if (!accessibilityHealthy && !paused && app.container.permissionChecker.isUsageAccessGranted()) {
+                if (!accessibilityHealthy &&
+                    protectionEnabled &&
+                    !paused &&
+                    app.container.permissionChecker.isUsageAccessGranted()
+                ) {
                     pollLatestForegroundPackage()?.let { pkg ->
-                        if (pkg != lastDetectedPackage) {
+                        if (pkg != packageName && pkg != lastDetectedPackage) {
                             lastDetectedPackage = pkg
                             coordinator.onForegroundAppDetected(pkg, DetectionSource.USAGE_STATS)
                         }
@@ -223,6 +255,11 @@ class AppMonitorForegroundService : LifecycleService() {
                 }
             }
             lastQueryEndWallMs = now
+            // Unconditional hard exclusion: never dispatch VaultGuard's own package.
+            if (latestPkg == packageName) {
+                lastDetectedPackage = packageName
+                return null
+            }
             latestPkg
         } catch (_: Exception) {
             null
@@ -231,10 +268,17 @@ class AppMonitorForegroundService : LifecycleService() {
 
     private fun buildMonitorNotification(): Notification {
         val app = application as? VaultGuardApp
+        val protectionEnabled = app?.container?.engineCoordinator?.isProtectionEnabled() ?: true
         val paused = app?.container?.engineCoordinator?.isCurrentlyPaused() == true
+        val suspended = !protectionEnabled || paused
         val accessibilityLive = AppMonitorAccessibilityService.isConnected.value
+        val titleRes = if (suspended) {
+            R.string.notif_monitor_title_paused
+        } else {
+            R.string.notif_monitor_title
+        }
         val textRes = when {
-            paused -> R.string.notif_monitor_text_paused
+            suspended -> R.string.notif_monitor_text_paused
             accessibilityLive -> R.string.notif_monitor_text_accessibility
             else -> R.string.notif_monitor_text_fallback
         }
@@ -250,15 +294,30 @@ class AppMonitorForegroundService : LifecycleService() {
             false
         )
 
+        val actionIntent = Intent(this, AppMonitorForegroundService::class.java).apply {
+            action = if (suspended) ACTION_RESUME_PROTECTION else ACTION_PAUSE_PROTECTION
+        }
+        val actionPi = PendingIntentCompat.getService(
+            this,
+            if (suspended) REQUEST_CODE_RESUME else REQUEST_CODE_PAUSE,
+            actionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT,
+            false
+        )
+        val actionLabel = getString(
+            if (suspended) R.string.notif_action_resume else R.string.notif_action_pause
+        )
+
         return NotificationCompat.Builder(this, NotificationChannels.MONITOR_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_shield)
-            .setContentTitle(getString(R.string.notif_monitor_title))
+            .setContentTitle(getString(titleRes))
             .setContentText(getString(textRes))
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setContentIntent(pi)
+            .addAction(R.drawable.ic_stat_shield, actionLabel, actionPi)
             .build()
     }
 
@@ -270,6 +329,11 @@ class AppMonitorForegroundService : LifecycleService() {
     }
 
     companion object {
+        const val ACTION_PAUSE_PROTECTION = "com.vaultguard.applocker.action.PAUSE_PROTECTION"
+        const val ACTION_RESUME_PROTECTION = "com.vaultguard.applocker.action.RESUME_PROTECTION"
+        private const val REQUEST_CODE_PAUSE = 2001
+        private const val REQUEST_CODE_RESUME = 2002
+
         private const val FALLBACK_POLL_INTERVAL_MS = 250L
         private const val WATCHDOG_INTERVAL_MS = 2_500L
         private const val SCREEN_OFF_IDLE_MS = 1_500L

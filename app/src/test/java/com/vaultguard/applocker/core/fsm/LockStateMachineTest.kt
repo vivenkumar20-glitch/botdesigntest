@@ -157,4 +157,62 @@ class LockStateMachineTest {
         val revealed = fsm.state.value as LockState.Locked
         assertEquals(false, revealed.showFakeCrash)
     }
+
+    @Test
+    fun selfPackage_neverLockedByBackgroundFsm() = runTest {
+        val fsm = LockStateMachine()
+        val policy = testPolicy(locked = setOf("com.vaultguard.applocker", "com.bank.app"))
+
+        fsm.dispatch(
+            LockEvent.ForegroundAppChanged("com.vaultguard.applocker", DetectionSource.ACCESSIBILITY, 1_000L),
+            policy
+        )
+        assertEquals(LockState.Idle, fsm.state.value)
+
+        fsm.dispatch(
+            LockEvent.ForegroundAppChanged("com.vaultguard.applocker", DetectionSource.SELF_LAUNCH, 1_050L),
+            policy
+        )
+        assertEquals(LockState.Idle, fsm.state.value)
+    }
+
+    @Test
+    fun protectionDisabled_immediatelyUnlocksAndSuppressesLocks() = runTest {
+        var enabled = true
+        val fsm = LockStateMachine()
+        val commands = mutableListOf<LockCommand>()
+        val collectJob = launch(UnconfinedTestDispatcher(testScheduler)) {
+            fsm.commands.collect { commands.add(it) }
+        }
+        val policy = FsmPolicyContext(
+            isCredentialConfigured = true,
+            isProtectionEnabled = { enabled },
+            shouldLock = { pkg, _ -> pkg == "com.bank.app" },
+            isExcludedTransientPackage = { false },
+            isSelfPackage = { pkg -> pkg == "com.vaultguard.applocker" },
+            reLockPolicy = { ReLockPolicy(ReLockMode.IMMEDIATE) },
+            defaultAuthMethod = { AuthMethod.PIN },
+            fakeCrashEnabled = { false },
+            biometricEnabled = { true }
+        )
+
+        fsm.dispatch(
+            LockEvent.ForegroundAppChanged("com.bank.app", DetectionSource.ACCESSIBILITY, 1_000L),
+            policy
+        )
+        assertTrue(fsm.state.value is LockState.Locked)
+
+        enabled = false
+        fsm.dispatch(LockEvent.ProtectionStateChanged(enabled = false, elapsedMs = 1_100L), policy)
+        assertEquals(LockState.Idle, fsm.state.value)
+        assertTrue(commands.any { it is LockCommand.HideLock })
+
+        // New foreground events while protection is disabled must remain Idle.
+        fsm.dispatch(
+            LockEvent.ForegroundAppChanged("com.bank.app", DetectionSource.ACCESSIBILITY, 1_200L),
+            policy
+        )
+        assertEquals(LockState.Idle, fsm.state.value)
+        collectJob.cancel()
+    }
 }

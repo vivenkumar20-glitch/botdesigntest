@@ -53,6 +53,7 @@ data class BackupProfileDto(
 
 @Serializable
 data class BackupSettingsDto(
+    val protectionEnabled: Boolean = true,
     val primaryAuthMethod: String,
     val pinLength: Int,
     val biometricEnabled: Boolean,
@@ -62,6 +63,7 @@ data class BackupSettingsDto(
     val intruderSelfieEnabled: Boolean,
     val intruderAttemptThreshold: Int,
     val protectSystemSettings: Boolean,
+    val protectUninstall: Boolean = false,
     val lockVaultGuardOnLaunch: Boolean,
     val overlayShieldEnabled: Boolean,
     val reLockMode: String,
@@ -134,6 +136,7 @@ class BackupManager {
                 )
             },
             settings = BackupSettingsDto(
+                protectionEnabled = settings.protectionEnabled,
                 primaryAuthMethod = settings.primaryAuthMethod.name,
                 pinLength = settings.pinLength,
                 biometricEnabled = settings.biometricEnabled,
@@ -143,6 +146,7 @@ class BackupManager {
                 intruderSelfieEnabled = settings.intruderSelfieEnabled,
                 intruderAttemptThreshold = settings.intruderAttemptThreshold,
                 protectSystemSettings = settings.protectSystemSettings,
+                protectUninstall = settings.protectUninstall,
                 lockVaultGuardOnLaunch = settings.lockVaultGuardOnLaunch,
                 overlayShieldEnabled = settings.overlayShieldEnabled,
                 reLockMode = settings.reLockPolicy.mode.name,
@@ -210,6 +214,7 @@ class BackupManager {
             val dto = payload.settings
 
             val settings = VaultSettings(
+                protectionEnabled = dto.protectionEnabled,
                 primaryAuthMethod = enumOrDefault(dto.primaryAuthMethod, AuthMethod.PIN),
                 pinLength = dto.pinLength.coerceIn(4, 6),
                 biometricEnabled = dto.biometricEnabled,
@@ -219,6 +224,7 @@ class BackupManager {
                 intruderSelfieEnabled = dto.intruderSelfieEnabled,
                 intruderAttemptThreshold = dto.intruderAttemptThreshold.coerceIn(1, 10),
                 protectSystemSettings = dto.protectSystemSettings,
+                protectUninstall = dto.protectUninstall,
                 lockVaultGuardOnLaunch = dto.lockVaultGuardOnLaunch,
                 overlayShieldEnabled = dto.overlayShieldEnabled,
                 reLockPolicy = ReLockPolicy(

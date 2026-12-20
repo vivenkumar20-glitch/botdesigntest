@@ -89,4 +89,54 @@ class EvaluateLockPolicyUseCaseTest {
         assertFalse(useCase.shouldLockPackage("com.bank.app", snapshot, emptySet(), now, 30_000L))
         assertTrue(useCase.shouldLockPackage("com.bank.app", snapshot, emptySet(), now, 65_000L))
     }
+
+    @Test
+    fun defaults_doNotLockSettingsOrPackageInstallerEvenIfListed() {
+        val defaultSettings = VaultSettings()
+        assertTrue(defaultSettings.protectionEnabled)
+        assertFalse(defaultSettings.protectSystemSettings)
+        assertFalse(defaultSettings.protectUninstall)
+
+        val snapshot = LockPolicySnapshot(
+            directlyLockedPackages = setOf(
+                "com.android.settings",
+                "com.android.packageinstaller",
+                "com.google.android.packageinstaller"
+            ),
+            profiles = emptyList(),
+            settings = defaultSettings,
+            selfPackageName = "com.vaultguard.applocker",
+            systemSettingsPackages = setOf("com.android.settings"),
+            packageInstallerPackages = setOf(
+                "com.android.packageinstaller",
+                "com.google.android.packageinstaller"
+            )
+        )
+        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, ZoneId.of("UTC"))
+
+        assertFalse(useCase.shouldLockPackage("com.android.settings", snapshot, emptySet(), now, 1_000L))
+        assertFalse(useCase.shouldLockPackage("com.android.packageinstaller", snapshot, emptySet(), now, 1_000L))
+        assertFalse(useCase.shouldLockPackage("com.google.android.packageinstaller", snapshot, emptySet(), now, 1_000L))
+    }
+
+    @Test
+    fun masterProtectionDisabled_suspendsAllAppLocking() {
+        val snapshot = LockPolicySnapshot(
+            directlyLockedPackages = setOf("com.bank.app"),
+            profiles = emptyList(),
+            settings = VaultSettings(
+                protectionEnabled = false,
+                protectSystemSettings = true,
+                protectUninstall = true
+            ),
+            selfPackageName = "com.vaultguard.applocker",
+            systemSettingsPackages = setOf("com.android.settings"),
+            packageInstallerPackages = setOf("com.google.android.packageinstaller")
+        )
+        val now = ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, ZoneId.of("UTC"))
+
+        assertFalse(useCase.shouldLockPackage("com.bank.app", snapshot, emptySet(), now, 1_000L))
+        assertFalse(useCase.shouldLockPackage("com.android.settings", snapshot, emptySet(), now, 1_000L))
+        assertFalse(useCase.shouldLockPackage("com.google.android.packageinstaller", snapshot, emptySet(), now, 1_000L))
+    }
 }

@@ -139,6 +139,10 @@ class SecurityViewModel(
         viewModelScope.launch { settingsRepository.setProtectSystemSettings(enabled) }
     }
 
+    fun setProtectUninstall(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setProtectUninstall(enabled) }
+    }
+
     fun setLockVaultGuardOnLaunch(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setLockVaultGuardOnLaunch(enabled) }
     }

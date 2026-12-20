@@ -11,6 +11,7 @@ interface SettingsRepository {
     val settings: Flow<VaultSettings>
 
     suspend fun getSettingsSnapshot(): VaultSettings
+    suspend fun setProtectionEnabled(enabled: Boolean)
     suspend fun setPrimaryAuthMethod(method: AuthMethod)
     suspend fun setPinLength(length: Int)
     suspend fun setBiometricEnabled(enabled: Boolean)
@@ -20,6 +21,7 @@ interface SettingsRepository {
     suspend fun setIntruderSelfieEnabled(enabled: Boolean)
     suspend fun setIntruderAttemptThreshold(threshold: Int)
     suspend fun setProtectSystemSettings(enabled: Boolean)
+    suspend fun setProtectUninstall(enabled: Boolean)
     suspend fun setLockVaultGuardOnLaunch(enabled: Boolean)
     suspend fun setOverlayShieldEnabled(enabled: Boolean)
     suspend fun setReLockPolicy(policy: ReLockPolicy)
