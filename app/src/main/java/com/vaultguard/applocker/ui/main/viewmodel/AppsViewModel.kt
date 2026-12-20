@@ -83,8 +83,11 @@ class AppsViewModel(
     fun refreshApps() {
         viewModelScope.launch {
             isRefreshing.value = true
-            appLockRepository.refreshInstalledApps()
-            isRefreshing.value = false
+            try {
+                appLockRepository.refreshInstalledApps()
+            } finally {
+                isRefreshing.value = false
+            }
         }
     }
 

@@ -4,18 +4,27 @@ import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vaultguard.applocker.VaultGuardApp
-import com.vaultguard.applocker.domain.model.LockState
 import com.vaultguard.applocker.engine.AppMonitorForegroundService
+import com.vaultguard.applocker.engine.SelfGateResult
 import com.vaultguard.applocker.ui.components.VaultLoadingIndicator
 import com.vaultguard.applocker.ui.main.screens.SetupGateScreen
 import com.vaultguard.applocker.ui.main.viewmodel.AppsViewModel
@@ -24,16 +33,20 @@ import com.vaultguard.applocker.ui.main.viewmodel.ProfilesViewModel
 import com.vaultguard.applocker.ui.main.viewmodel.SecurityViewModel
 import com.vaultguard.applocker.ui.main.viewmodel.SettingsViewModel
 import com.vaultguard.applocker.ui.theme.VaultGuardTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
 
     private val app: VaultGuardApp
         get() = application as VaultGuardApp
 
+    private val startEpoch = mutableIntStateOf(0)
+
     private val mainViewModel: MainViewModel by viewModels {
         MainViewModel.Factory(
             settingsRepository = app.container.settingsRepository,
-            authRepository = app.container.authRepository
+            authRepository = app.container.authRepository,
+            initialSelfUnlockCount = app.container.engineCoordinator.selfUnlockCount.value
         )
     }
 
@@ -88,25 +101,36 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val mainState by mainViewModel.uiState.collectAsStateWithLifecycle()
-            val lockState by app.container.engineCoordinator.lockState.collectAsStateWithLifecycle()
+            val selfUnlockCount by app.container.engineCoordinator.selfUnlockCount.collectAsStateWithLifecycle()
+            val selfLockLaunchFailed by app.container.engineCoordinator.selfLockLaunchFailed.collectAsStateWithLifecycle()
             val sessionAuthed by mainViewModel.sessionAuthenticated.collectAsStateWithLifecycle()
+            val currentStartEpoch by startEpoch
+            val uiScope = rememberCoroutineScope()
 
-            LaunchedEffect(lockState) {
-                if (lockState is LockState.UnlockedGrace &&
-                    (lockState as LockState.UnlockedGrace).activePackage == packageName
-                ) {
+            val isSessionAuthenticated = sessionAuthed ||
+                selfUnlockCount > mainViewModel.baselineSelfUnlockCount
+
+            LaunchedEffect(selfUnlockCount) {
+                if (selfUnlockCount > mainViewModel.baselineSelfUnlockCount) {
                     mainViewModel.markSessionAuthenticated()
                 }
             }
 
             // Trigger self-lock once settings are loaded and a credential is already configured.
-            val requiresSelfGate = mainState.isCredentialConfigured &&
+            val requiresSelfGate = !mainState.isLoading &&
+                mainState.isCredentialConfigured &&
                 mainState.lockVaultGuardOnLaunch &&
-                !sessionAuthed
+                !mainState.isQuickPaused &&
+                !isSessionAuthenticated
 
-            LaunchedEffect(mainState.isLoading, requiresSelfGate) {
+            LaunchedEffect(mainState.isLoading, requiresSelfGate, currentStartEpoch) {
                 if (!mainState.isLoading && requiresSelfGate) {
-                    app.container.engineCoordinator.requestSelfLockOnVaultGuardLaunch()
+                    val outcome = app.container.engineCoordinator.ensureSelfLockForVaultGuardLaunch()
+                    if (outcome == SelfGateResult.PAUSED_BYPASS ||
+                        outcome == SelfGateResult.ALREADY_UNLOCKED
+                    ) {
+                        mainViewModel.markSessionAuthenticated()
+                    }
                 }
             }
 
@@ -114,8 +138,40 @@ class MainActivity : FragmentActivity() {
                 when {
                     mainState.isLoading || requiresSelfGate -> {
                         Surface(modifier = Modifier.fillMaxSize()) {
-                            Box(contentAlignment = Alignment.Center) {
-                                VaultLoadingIndicator()
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp)
+                            ) {
+                                if (requiresSelfGate && selfLockLaunchFailed) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "VaultGuard is locked",
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Button(
+                                            onClick = {
+                                                uiScope.launch {
+                                                    val outcome = app.container.engineCoordinator
+                                                        .ensureSelfLockForVaultGuardLaunch()
+                                                    if (outcome == SelfGateResult.PAUSED_BYPASS ||
+                                                        outcome == SelfGateResult.ALREADY_UNLOCKED
+                                                    ) {
+                                                        mainViewModel.markSessionAuthenticated()
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Text("Unlock VaultGuard")
+                                        }
+                                    }
+                                } else {
+                                    VaultLoadingIndicator()
+                                }
                             }
                         }
                     }
@@ -139,6 +195,11 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        startEpoch.intValue += 1
     }
 
     override fun onResume() {

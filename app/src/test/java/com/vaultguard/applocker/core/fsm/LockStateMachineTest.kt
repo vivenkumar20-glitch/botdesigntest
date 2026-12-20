@@ -157,4 +157,45 @@ class LockStateMachineTest {
         val revealed = fsm.state.value as LockState.Locked
         assertEquals(false, revealed.showFakeCrash)
     }
+
+    @Test
+    fun selfUnlockCallback_firesEvenIfImmediateTransitionResetsStateToIdle() = runTest {
+        var selfUnlocks = 0
+        val fsm = LockStateMachine()
+        val policy = FsmPolicyContext(
+            isCredentialConfigured = true,
+            shouldLock = { _, _ -> false },
+            isExcludedTransientPackage = { false },
+            isSelfPackage = { pkg -> pkg == "com.vaultguard.applocker" },
+            reLockPolicy = { ReLockPolicy(ReLockMode.IMMEDIATE) },
+            defaultAuthMethod = { AuthMethod.PIN },
+            fakeCrashEnabled = { false },
+            biometricEnabled = { true },
+            onSelfUnlocked = { selfUnlocks += 1 }
+        )
+
+        fsm.dispatch(
+            LockEvent.ForegroundAppChanged("com.vaultguard.applocker", DetectionSource.SELF_LAUNCH, 1_000L),
+            policy
+        )
+        val locked = fsm.state.value as LockState.Locked
+
+        // Stale/wrong sessionId must NOT trigger self-unlock.
+        fsm.dispatch(LockEvent.CredentialVerified("com.vaultguard.applocker", locked.sessionId + 99L, 1_050L), policy)
+        assertEquals(0, selfUnlocks)
+        assertEquals(-1L, fsm.lastVerifiedSessionId)
+
+        // Valid self-unlock fires callback atomically before any subsequent Idle reset.
+        fsm.dispatch(LockEvent.CredentialVerified("com.vaultguard.applocker", locked.sessionId, 1_100L), policy)
+        assertEquals(1, selfUnlocks)
+        assertEquals(locked.sessionId, fsm.lastVerifiedSessionId)
+
+        // Simulate immediate launcher/system bounce wiping UnlockedGrace back to Idle.
+        fsm.dispatch(
+            LockEvent.ForegroundAppChanged("com.android.launcher", DetectionSource.ACCESSIBILITY, 1_120L),
+            policy
+        )
+        assertEquals(LockState.Idle, fsm.state.value)
+        assertEquals(1, selfUnlocks)
+    }
 }

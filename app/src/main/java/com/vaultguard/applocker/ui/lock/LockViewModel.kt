@@ -115,11 +115,21 @@ class LockViewModel(
                             startLockoutCountdown(state.lockoutUntilElapsedMs)
                         }
                     }
-                    is LockState.UnlockedGrace, is LockState.Paused -> {
+                    is LockState.UnlockedGrace -> {
+                        val target = _uiState.value.targetPackage
+                        if (lastObservedSessionId != -1L &&
+                            (state.activePackage == target || target in state.unlockedPackages)
+                        ) {
+                            _uiState.update { it.copy(isUnlocked = true) }
+                        }
+                    }
+                    is LockState.Paused -> {
                         _uiState.update { it.copy(isUnlocked = true) }
                     }
                     LockState.Idle -> {
-                        // Do not flicker prematurely during transient startup.
+                        if (lastObservedSessionId != -1L) {
+                            _uiState.update { it.copy(isUnlocked = true) }
+                        }
                     }
                 }
             }
@@ -171,8 +181,10 @@ class LockViewModel(
         if (current.sessionId < 0L || current.targetPackage.isBlank()) return
         viewModelScope.launch {
             verifyCredentialUseCase.markBiometricVerified()
-            coordinator.notifyCredentialVerified(current.targetPackage, current.sessionId)
-            _uiState.update { it.copy(isUnlocked = true, statusMessage = null) }
+            val accepted = coordinator.notifyCredentialVerified(current.targetPackage, current.sessionId)
+            if (accepted) {
+                _uiState.update { it.copy(isUnlocked = true, statusMessage = null) }
+            }
         }
     }
 
@@ -210,9 +222,7 @@ class LockViewModel(
     }
 
     fun onNavigateHome() {
-        viewModelScope.launch {
-            coordinator.requestNavigateHome()
-        }
+        coordinator.requestNavigateHomeAsync()
     }
 
     fun consumeBiometricAutoTrigger(): Boolean {
@@ -237,15 +247,15 @@ class LockViewModel(
     ) {
         when (result) {
             AuthVerificationResult.Success -> {
-                coordinator.notifyCredentialVerified(targetPackage, sessionId)
+                val accepted = coordinator.notifyCredentialVerified(targetPackage, sessionId)
                 _uiState.update {
                     it.copy(
                         isVerifying = false,
                         enteredDigits = "",
-                        isUnlocked = true,
+                        isUnlocked = accepted,
                         statusMessage = null,
                         isErrorStatus = false,
-                        failedAttempts = 0
+                        failedAttempts = if (accepted) 0 else it.failedAttempts
                     )
                 }
             }

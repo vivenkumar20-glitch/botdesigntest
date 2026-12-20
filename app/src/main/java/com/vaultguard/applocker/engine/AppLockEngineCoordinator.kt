@@ -36,12 +36,20 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import java.time.ZonedDateTime
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+enum class SelfGateResult {
+    NOT_REQUIRED,
+    PAUSED_BYPASS,
+    ALREADY_UNLOCKED,
+    LOCK_PROMPTED
+}
 
 /**
  * Process-scoped coordinator bridging Accessibility, UsageStats fallback,
@@ -79,6 +87,17 @@ class AppLockEngineCoordinator(
         extraBufferCapacity = 16
     )
     val captureRequests: SharedFlow<LockCommand.CaptureIntruderSelfie> = _captureRequests.asSharedFlow()
+
+    /**
+     * Monotonic counter incremented atomically inside the FSM mutex whenever a credential
+     * check succeeds for VaultGuard itself. Immune to lifecycle pauses and transient
+     * Accessibility/UsageStats events that reset LockState.UnlockedGrace to Idle.
+     */
+    private val _selfUnlockCount = MutableStateFlow(0L)
+    val selfUnlockCount: StateFlow<Long> = _selfUnlockCount.asStateFlow()
+
+    private val _selfLockLaunchFailed = MutableStateFlow(false)
+    val selfLockLaunchFailed: StateFlow<Boolean> = _selfLockLaunchFailed.asStateFlow()
 
     val lockState: StateFlow<LockState> = stateMachine.state
 
@@ -140,6 +159,7 @@ class AppLockEngineCoordinator(
         startIfNeeded()
         val nowElapsed = SystemClock.elapsedRealtime()
         scope.launch {
+            stateMachine.commandSubscriptionCount.first { it > 0 }
             stateMachine.dispatch(
                 LockEvent.ForegroundAppChanged(
                     packageName = packageName,
@@ -165,22 +185,47 @@ class AppLockEngineCoordinator(
         }
     }
 
-    fun requestSelfLockOnVaultGuardLaunch() {
+    /**
+     * Authoritatively evaluates VaultGuard self-lock on launch using fresh DataStore settings
+     * rather than cached Flow state, avoiding cold-start deadlocks on a perpetual spinner.
+     */
+    suspend fun ensureSelfLockForVaultGuardLaunch(): SelfGateResult {
         startIfNeeded()
-        val settings = cachedSettings.value
-        if (!settings.isCredentialConfigured || !settings.lockVaultGuardOnLaunch) return
-        if (isCurrentlyPaused()) return
-        val nowElapsed = SystemClock.elapsedRealtime()
-        scope.launch {
-            stateMachine.dispatch(
-                LockEvent.ForegroundAppChanged(
-                    packageName = context.packageName,
-                    source = DetectionSource.SELF_LAUNCH,
-                    elapsedMs = nowElapsed
-                ),
-                buildPolicyContext()
-            )
+        val settings = settingsRepository.getSettingsSnapshot()
+        cachedSettings.value = settings
+
+        if (!settings.isCredentialConfigured || !settings.lockVaultGuardOnLaunch) {
+            _selfLockLaunchFailed.value = false
+            return SelfGateResult.NOT_REQUIRED
         }
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val currentState = stateMachine.state.value
+        val pausedInFsm = currentState is LockState.Paused && nowElapsed < currentState.untilElapsedMs
+        val pausedInSettings = settings.quickPauseState.isPaused &&
+            settings.quickPauseState.pausedUntilElapsedMs > nowElapsed
+        if (pausedInFsm || pausedInSettings) {
+            _selfLockLaunchFailed.value = false
+            return SelfGateResult.PAUSED_BYPASS
+        }
+
+        if (currentState is LockState.Locked && currentState.targetPackage == context.packageName) {
+            // Re-present LockActivity in case it was dismissed or backgrounded without unlocking.
+            val launched = launchLockActivity(currentState.targetPackage, currentState.sessionId)
+            _selfLockLaunchFailed.value = !launched
+            return SelfGateResult.LOCK_PROMPTED
+        }
+
+        stateMachine.commandSubscriptionCount.first { it > 0 }
+        stateMachine.dispatch(
+            LockEvent.ForegroundAppChanged(
+                packageName = context.packageName,
+                source = DetectionSource.SELF_LAUNCH,
+                elapsedMs = nowElapsed
+            ),
+            buildPolicyContext(settingsOverride = settings)
+        )
+        return SelfGateResult.LOCK_PROMPTED
     }
 
     fun consumeBiometricAutoTrigger(sessionId: Long): Boolean {
@@ -189,7 +234,7 @@ class AppLockEngineCoordinator(
         return matches
     }
 
-    suspend fun notifyCredentialVerified(targetPackage: String, sessionId: Long) {
+    suspend fun notifyCredentialVerified(targetPackage: String, sessionId: Long): Boolean {
         cachedFailures.set(0L)
         cachedLockoutUntilElapsedMs.set(0L)
         stateMachine.dispatch(
@@ -200,6 +245,7 @@ class AppLockEngineCoordinator(
             ),
             buildPolicyContext()
         )
+        return stateMachine.lastVerifiedSessionId == sessionId
     }
 
     suspend fun notifyCredentialFailed(
@@ -239,6 +285,12 @@ class AppLockEngineCoordinator(
 
     suspend fun requestNavigateHome() {
         stateMachine.dispatch(LockEvent.ReturnToHomeRequested, buildPolicyContext())
+    }
+
+    fun requestNavigateHomeAsync() {
+        scope.launch {
+            requestNavigateHome()
+        }
     }
 
     suspend fun onPackageRemoved(packageName: String) {
@@ -285,14 +337,15 @@ class AppLockEngineCoordinator(
                 cachedSettings.value.quickPauseState.pausedUntilElapsedMs > now)
     }
 
-    private fun buildPolicyContext(): FsmPolicyContext {
+    private fun buildPolicyContext(settingsOverride: VaultSettings? = null): FsmPolicyContext {
+        val activeSettings = settingsOverride ?: cachedSettings.value
         return FsmPolicyContext(
-            isCredentialConfigured = cachedSettings.value.isCredentialConfigured,
+            isCredentialConfigured = activeSettings.isCredentialConfigured,
             shouldLock = { pkg, elapsedMs ->
                 val snapshot = LockPolicySnapshot(
                     directlyLockedPackages = cachedLockedPackages.value,
                     profiles = cachedProfiles.value,
-                    settings = cachedSettings.value,
+                    settings = activeSettings,
                     selfPackageName = context.packageName,
                     protectedSettingsPackages = PackageExclusions.PROTECTED_SETTINGS_PACKAGES,
                     settingsGrantUntilElapsedMs = settingsGrantUntilElapsedMs
@@ -309,12 +362,16 @@ class AppLockEngineCoordinator(
                 pkg in packageExclusions.getExcludedTransientPackages(SystemClock.elapsedRealtime())
             },
             isSelfPackage = { pkg -> pkg == context.packageName },
-            reLockPolicy = { cachedSettings.value.reLockPolicy },
-            defaultAuthMethod = { cachedSettings.value.primaryAuthMethod },
-            fakeCrashEnabled = { cachedSettings.value.fakeCrashMode },
-            biometricEnabled = { cachedSettings.value.biometricEnabled },
+            reLockPolicy = { activeSettings.reLockPolicy },
+            defaultAuthMethod = { activeSettings.primaryAuthMethod },
+            fakeCrashEnabled = { activeSettings.fakeCrashMode },
+            biometricEnabled = { activeSettings.biometricEnabled },
             initialLockoutUntilMs = { cachedLockoutUntilElapsedMs.get() },
-            initialFailedAttempts = { cachedFailures.get().toInt() }
+            initialFailedAttempts = { cachedFailures.get().toInt() },
+            onSelfUnlocked = {
+                _selfLockLaunchFailed.value = false
+                _selfUnlockCount.value += 1L
+            }
         )
     }
 
@@ -326,10 +383,14 @@ class AppLockEngineCoordinator(
                 } else {
                     cachedTriggerBiometricSession = -1L
                 }
-                if (cachedSettings.value.overlayShieldEnabled && !command.showFakeCrash) {
+                val isSelfLock = command.targetPackage == context.packageName
+                if (cachedSettings.value.overlayShieldEnabled && !command.showFakeCrash && !isSelfLock) {
                     overlayController.showShield()
                 }
-                launchLockActivity(command.targetPackage, command.sessionId)
+                val launched = launchLockActivity(command.targetPackage, command.sessionId)
+                if (isSelfLock) {
+                    _selfLockLaunchFailed.value = !launched
+                }
             }
             is LockCommand.HideLock -> {
                 cachedTriggerBiometricSession = -1L
@@ -349,7 +410,7 @@ class AppLockEngineCoordinator(
         }
     }
 
-    private fun launchLockActivity(targetPackage: String, sessionId: Long) {
+    private fun launchLockActivity(targetPackage: String, sessionId: Long): Boolean {
         val intent = Intent(context, LockActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -360,7 +421,7 @@ class AppLockEngineCoordinator(
             putExtra(LockActivity.EXTRA_TARGET_PACKAGE, targetPackage)
             putExtra(LockActivity.EXTRA_SESSION_ID, sessionId)
         }
-        runCatching { context.startActivity(intent) }
+        return runCatching { context.startActivity(intent) }.isSuccess
     }
 
     private fun postIntruderNotification(appLabel: String, attempts: Int) {

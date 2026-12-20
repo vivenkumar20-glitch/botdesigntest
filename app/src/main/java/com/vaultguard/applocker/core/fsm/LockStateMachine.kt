@@ -27,7 +27,8 @@ data class FsmPolicyContext(
     val fakeCrashEnabled: () -> Boolean,
     val biometricEnabled: () -> Boolean,
     val initialLockoutUntilMs: () -> Long = { 0L },
-    val initialFailedAttempts: () -> Int = { 0 }
+    val initialFailedAttempts: () -> Int = { 0 },
+    val onSelfUnlocked: () -> Unit = {}
 )
 
 /**
@@ -47,9 +48,14 @@ class LockStateMachine {
         extraBufferCapacity = 64
     )
     val commands: SharedFlow<LockCommand> = _commands.asSharedFlow()
+    val commandSubscriptionCount: StateFlow<Int> = _commands.subscriptionCount
 
     private var lastHandledEventElapsedMs: Long = 0L
     private var lastActivePackage: String? = null
+
+    @Volatile
+    var lastVerifiedSessionId: Long = -1L
+        private set
 
     suspend fun dispatch(event: LockEvent, policy: FsmPolicyContext) {
         mutex.withLock {
@@ -72,6 +78,7 @@ class LockStateMachine {
             _state.value = LockState.Idle
             lastHandledEventElapsedMs = 0L
             lastActivePackage = null
+            lastVerifiedSessionId = -1L
             sessionCounter.set(0L)
         }
     }
@@ -271,6 +278,10 @@ class LockStateMachine {
             activePackage = event.targetPackage,
             lastTransitionElapsedMs = event.elapsedMs
         )
+        lastVerifiedSessionId = event.sessionId
+        if (policy.isSelfPackage(event.targetPackage)) {
+            policy.onSelfUnlocked()
+        }
         _commands.emit(LockCommand.HideLock(unlockedPackage = event.targetPackage, sessionId = event.sessionId))
     }
 
